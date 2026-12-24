@@ -1,4 +1,5 @@
-use std::net::{IpAddr, SocketAddr};
+use std::ffi::CString;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::str::FromStr;
 
 use idevice::remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocket};
@@ -145,9 +146,38 @@ pub fn parse_addr(ip: &str, port: u16) -> Result<SocketAddr> {
     if port == 0 {
         return Err(CoreError::InvalidArg("port must be non-zero".into()));
     }
-    let ip = IpAddr::from_str(ip.trim())
+    let trimmed = ip.trim().trim_start_matches('[').trim_end_matches(']');
+    if let Some((addr, scope)) = trimmed.split_once('%') {
+        let v6 = Ipv6Addr::from_str(addr)
+            .map_err(|_| CoreError::InvalidArg(format!("invalid IP address '{ip}'")))?;
+        let scope_id = parse_scope_id(scope)?;
+        return Ok(SocketAddr::V6(SocketAddrV6::new(v6, port, 0, scope_id)));
+    }
+    let parsed = IpAddr::from_str(trimmed)
         .map_err(|_| CoreError::InvalidArg(format!("invalid IP address '{ip}'")))?;
-    Ok(SocketAddr::new(ip, port))
+    Ok(SocketAddr::new(parsed, port))
+}
+
+fn parse_scope_id(scope: &str) -> Result<u32> {
+    let scope = scope.trim();
+    if scope.is_empty() {
+        return Err(CoreError::InvalidArg("empty IPv6 scope id".into()));
+    }
+    if let Ok(index) = scope.parse::<u32>() {
+        if index == 0 {
+            return Err(CoreError::InvalidArg("IPv6 scope id must be non-zero".into()));
+        }
+        return Ok(index);
+    }
+    let name = CString::new(scope)
+        .map_err(|_| CoreError::InvalidArg(format!("invalid IPv6 scope '{scope}'")))?;
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    if index == 0 {
+        return Err(CoreError::InvalidArg(format!(
+            "unknown network interface '{scope}'"
+        )));
+    }
+    Ok(index)
 }
 
 fn map_pair_error(err: IdeviceError) -> CoreError {

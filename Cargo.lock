@@ -468,6 +468,7 @@ name = "atv_core"
 version = "0.1.0"
 dependencies = [
  "idevice",
+ "libc",
  "log",
  "plist",
  "plume_core",

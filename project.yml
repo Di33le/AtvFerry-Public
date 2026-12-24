@@ -24,6 +24,9 @@ targets:
       - path: ios/AtvFerry
         excludes:
           - Info.plist
+          - Libs
+          - Libs/**
+          - "**/*.a"
     info:
       path: ios/AtvFerry/Info.plist
       properties:

@@ -8,11 +8,11 @@ struct ContentView: View {
     var body: some View {
         TabView {
             AccountView()
-                .tabItem { Label("Apple ID", systemImage: "person.crop.circle") }
+                .tabItem { Label("1. Apple ID", systemImage: "person.crop.circle") }
             DevicesView()
-                .tabItem { Label("Apple TV", systemImage: "appletv") }
+                .tabItem { Label("2. Apple TV", systemImage: "appletv") }
             InstallView(importerPresented: $importerPresented)
-                .tabItem { Label("Install", systemImage: "square.and.arrow.down") }
+                .tabItem { Label("3. Install", systemImage: "square.and.arrow.down") }
         }
         .tint(Color(red: 0.93, green: 0.55, blue: 0.18))
         .sheet(isPresented: Binding(
@@ -33,8 +33,12 @@ struct ContentView: View {
             CertSheet()
                 .environmentObject(model)
         }
+        .sheet(isPresented: $model.portPickerPresented) {
+            PortPickerSheet()
+                .environmentObject(model)
+        }
         .alert("Something went wrong", isPresented: Binding(
-            get: { model.errorMessage != nil },
+            get: { model.errorMessage != nil && !model.sheetVisible },
             set: { if !$0 { model.errorMessage = nil } }
         )) {
             Button("OK", role: .cancel) { model.errorMessage = nil }
@@ -52,7 +56,12 @@ struct ContentView: View {
                     model.pickIPA(url)
                 }
             case .failure(let error):
-                model.errorMessage = error.localizedDescription
+                model.reportError(error.localizedDescription)
+            }
+        }
+        .onChange(of: model.sheetVisible) { _, visible in
+            if !visible {
+                model.flushPendingError()
             }
         }
     }
@@ -64,6 +73,12 @@ struct AccountView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Text("Sign in with a free Apple ID. AtvFerry uses that account to sign the Apple TV app.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section {
                     if model.session.signedIn {
                         LabeledContent("Apple ID", value: model.session.email ?? model.email)
@@ -95,18 +110,14 @@ struct AccountView: View {
                         .disabled(model.busy || model.email.isEmpty || model.password.isEmpty)
                     }
                 } header: {
-                    Text("Free Apple ID")
-                } footer: {
-                    Text("Uses SRP-6a and a remote Anisette v3 server. Default is \(CoreBridge.shared.defaultAnisetteURL()); fallback is \(CoreBridge.shared.fallbackAnisetteURL()). Trusted-device and SMS 6-digit codes are entered in the app.")
+                    Text("Step 1 · Apple ID")
                 }
 
-                Section("This build") {
-                    Text("Single-target iOS app. No Network Extension, Packet Tunnel, App Groups, or paid developer entitlements.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                Section("Activity") {
+                    LiveLogPanel()
                 }
             }
-            .navigationTitle("AtvFerry")
+            .navigationTitle("Apple ID")
         }
     }
 }
@@ -118,6 +129,48 @@ struct DevicesView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Text("Enter the Apple TV IP, then find the pairing port and confirm the 6-digit PIN on the TV.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    TextField("192.168.0.138", text: $model.appleTVIP)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.title3.monospaced())
+                    Button {
+                        Task { await model.findPortAndPair() }
+                    } label: {
+                        Text(model.busy ? "Working…" : "Find Pairing Port & Pair")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy || model.appleTVIP.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Scan Ports") {
+                        Task { await model.scanPortsOnly() }
+                    }
+                    .disabled(model.busy || model.appleTVIP.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } header: {
+                    Text("Step 2 · Apple TV IP")
+                }
+
+                if !discovery.devices.isEmpty {
+                    Section("Detected on Wi-Fi") {
+                        ForEach(discovery.devices) { device in
+                            Button {
+                                model.fillDetectedDevice(device)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(device.name).font(.headline)
+                                    Text(device.addressLabel)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Section("Paired") {
                     if model.pairings.isEmpty {
                         Text("No Apple TV paired yet.")
@@ -130,7 +183,7 @@ struct DevicesView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(pairing.name).font(.headline)
-                                Text("\(pairing.model) · \(pairing.ip):\(pairing.port)")
+                                Text("\(pairing.model) · \(AddressFormat.hostPort(ip: pairing.ip, port: pairing.port))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -139,54 +192,6 @@ struct DevicesView: View {
                             Button("Forget", role: .destructive) { model.forget(pairing) }
                         }
                     }
-                }
-
-                Section("Nearby") {
-                    if discovery.devices.isEmpty {
-                        Text(discovery.isScanning ? "Scanning the local network…" : "No devices found.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(discovery.devices) { device in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(device.name).font(.headline)
-                            Text(device.endpointDescription)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if let host = device.host, let port = device.port {
-                                Text("\(host):\(port)")
-                                    .font(.caption.monospaced())
-                                Button(device.serviceType.contains("manual") ? "Pair with PIN" : "Use this port") {
-                                    Task {
-                                        if device.serviceType.contains("manual") || model.pairings.isEmpty {
-                                            await model.pair(ip: host, port: port, manual: false)
-                                        } else if var selected = model.selectedPairing {
-                                            selected.ip = host
-                                            selected.port = port
-                                            model.selectedPairing = selected
-                                        } else {
-                                            await model.pair(ip: host, port: port, manual: false)
-                                        }
-                                    }
-                                }
-                            } else {
-                                Text("Resolving address…")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-
-                Section("Manual IP") {
-                    TextField("Apple TV IP", text: $model.manualIP)
-                        .keyboardType(.numbersAndPunctuation)
-                        .textInputAutocapitalization(.never)
-                    TextField("Remote Pairing port", text: $model.manualPort)
-                        .keyboardType(.numberPad)
-                    Button("Pair with PIN") {
-                        Task { await model.pairManual() }
-                    }
-                    .disabled(model.busy)
                 }
 
                 if let identity = model.identity {
@@ -198,19 +203,12 @@ struct DevicesView: View {
                         LabeledContent("Developer Mode", value: identity.developerMode ? "On" : "Off")
                     }
                 }
-            }
-            .navigationTitle("Apple TV")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(discovery.isScanning ? "Stop" : "Scan") {
-                        if discovery.isScanning {
-                            discovery.stop()
-                        } else {
-                            discovery.start()
-                        }
-                    }
+
+                Section("Activity") {
+                    LiveLogPanel()
                 }
             }
+            .navigationTitle("Apple TV")
             .onAppear { discovery.start() }
             .onDisappear { discovery.stop() }
         }
@@ -224,10 +222,14 @@ struct InstallView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
+                Text("Step 3 · Pick a tvOS IPA, then sign and install it.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
                 GroupBox("Target") {
                     if let pairing = model.selectedPairing {
                         LabeledContent("Apple TV", value: pairing.name)
-                        LabeledContent("Address", value: "\(pairing.ip):\(pairing.port)")
+                        LabeledContent("Address", value: AddressFormat.hostPort(ip: pairing.ip, port: pairing.port))
                     } else {
                         Text("Pair an Apple TV on the Apple TV tab.")
                             .foregroundStyle(.secondary)
@@ -240,9 +242,6 @@ struct InstallView: View {
                         Spacer()
                         Button("Choose IPA") { importerPresented = true }
                     }
-                    Text("Large tvOS packages such as 75 MB Stremio builds are copied into the app sandbox before signing.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
 
                 Button {
@@ -254,11 +253,28 @@ struct InstallView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(model.busy)
 
-                ProgressView(value: model.progress)
-                Text(model.statusLine)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                LiveLogPanel()
+            }
+            .padding()
+            .navigationTitle("Install")
+        }
+    }
+}
 
+struct LiveLogPanel: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ProgressView(value: model.progress)
+            Text(model.statusLine)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if model.logs.isEmpty {
+                Text("Logs will appear here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(model.logs.enumerated()), id: \.offset) { _, line in
@@ -268,12 +284,30 @@ struct InstallView: View {
                         }
                     }
                 }
-                .background(Color(.secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .frame(minHeight: 120, maxHeight: 220)
             }
-            .padding()
-            .navigationTitle("Install")
         }
+    }
+}
+
+struct PortPickerSheet: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        NavigationStack {
+            List(model.openPorts, id: \.self) { port in
+                Button("Use port \(String(port))") {
+                    Task { await model.pairSelectedPort(port) }
+                }
+            }
+            .navigationTitle("Open Pairing Ports")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.portPickerPresented = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 
@@ -306,7 +340,7 @@ struct TwoFactorSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancelTwoFactor() }
                 }
-                ToolbarItem(placement: confirmationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Submit") { model.submitTwoFactor() }
                         .disabled(model.twoFactorCode.filter(\.isNumber).count != 6)
                 }
@@ -314,8 +348,6 @@ struct TwoFactorSheet: View {
         }
         .presentationDetents([.medium, .large])
     }
-
-    private var confirmationAction: ToolbarItemPlacement { .confirmationAction }
 }
 
 struct PinSheet: View {

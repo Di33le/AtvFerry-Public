@@ -22,8 +22,9 @@ final class AppModel: ObservableObject {
     @Published var pinPrompt = false
     @Published var pinCode = ""
     @Published var certChoices: [CertChoice] = []
-    @Published var manualIP = ""
-    @Published var manualPort = ""
+    @Published var appleTVIP = UserDefaults.standard.string(forKey: "lastAppleTVIP") ?? ""
+    @Published var openPorts: [UInt16] = []
+    @Published var portPickerPresented = false
     @Published var statusLine = "Ready"
 
     let discovery = DeviceDiscovery()
@@ -31,6 +32,7 @@ final class AppModel: ObservableObject {
     private var twoFactorContinuation: CheckedContinuation<CoreBridge.TwoFactorAction, Never>?
     private var pinContinuation: CheckedContinuation<String?, Never>?
     private var certContinuation: CheckedContinuation<String?, Never>?
+    private var pendingError: String?
 
     init() {
         CoreBridge.shared.onLog = { [weak self] stage, progress, message in
@@ -52,6 +54,10 @@ final class AppModel: ObservableObject {
         refreshPairings()
     }
 
+    var sheetVisible: Bool {
+        pinPrompt || twoFactorRequest != nil || !certChoices.isEmpty || portPickerPresented
+    }
+
     func refreshSession() {
         do {
             try CoreBridge.shared.initialize()
@@ -61,7 +67,7 @@ final class AppModel: ObservableObject {
                 KeychainStore.set(email, account: "email")
             }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
     }
 
@@ -72,13 +78,14 @@ final class AppModel: ObservableObject {
                 selectedPairing = pairings.first
             }
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
     }
 
     func login() async {
         busy = true
         errorMessage = nil
+        pendingError = nil
         logs.removeAll()
         progress = 0
         defer { busy = false }
@@ -89,7 +96,7 @@ final class AppModel: ObservableObject {
             refreshSession()
             statusLine = "Signed in"
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
     }
 
@@ -101,7 +108,7 @@ final class AppModel: ObservableObject {
             password = ""
             statusLine = "Signed out"
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
     }
 
@@ -111,6 +118,7 @@ final class AppModel: ObservableObject {
         twoFactorContinuation = nil
         twoFactorRequest = nil
         twoFactorCode = ""
+        flushPendingError()
     }
 
     func sendSMS(phoneId: UInt32) {
@@ -118,12 +126,14 @@ final class AppModel: ObservableObject {
         twoFactorContinuation = nil
         twoFactorRequest = nil
         twoFactorCode = ""
+        flushPendingError()
     }
 
     func cancelTwoFactor() {
         twoFactorContinuation?.resume(returning: .cancel)
         twoFactorContinuation = nil
         twoFactorRequest = nil
+        flushPendingError()
     }
 
     func submitPin() {
@@ -131,46 +141,120 @@ final class AppModel: ObservableObject {
         pinContinuation = nil
         pinPrompt = false
         pinCode = ""
+        flushPendingError()
     }
 
     func cancelPin() {
         pinContinuation?.resume(returning: nil)
         pinContinuation = nil
         pinPrompt = false
+        flushPendingError()
     }
 
     func revokeCert(_ serial: String) {
         certContinuation?.resume(returning: serial)
         certContinuation = nil
         certChoices = []
+        flushPendingError()
     }
 
     func cancelCert() {
         certContinuation?.resume(returning: nil)
         certContinuation = nil
         certChoices = []
+        flushPendingError()
     }
 
-    func pair(ip: String, port: UInt16, manual: Bool) async {
-        busy = true
-        errorMessage = nil
-        defer { busy = false }
-        do {
-            let record = try await CoreBridge.shared.pair(ip: ip, port: port, manual: manual)
-            refreshPairings()
-            selectedPairing = record
-            statusLine = "Paired with \(record.name)"
-        } catch {
-            errorMessage = error.localizedDescription
+    func persistAppleTVIP() {
+        let ip = appleTVIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        appleTVIP = ip
+        UserDefaults.standard.set(ip, forKey: "lastAppleTVIP")
+    }
+
+    func fillDetectedDevice(_ device: DiscoveredAppleTV) {
+        if let host = device.host {
+            appleTVIP = host
+            persistAppleTVIP()
         }
+        statusLine = "Using \(device.name) at \(device.addressLabel)"
+        appendLog(stage: "bonjour", progress: -1, message: "Filled \(device.name) \(device.addressLabel)")
     }
 
-    func pairManual() async {
-        guard let port = UInt16(manualPort), !manualIP.isEmpty else {
-            errorMessage = "Enter the Apple TV IP address and Remote Pairing port."
+    func scanPortsOnly() async {
+        persistAppleTVIP()
+        guard !appleTVIP.isEmpty else {
+            reportError("Enter the Apple TV IP address.")
             return
         }
-        await pair(ip: manualIP, port: port, manual: true)
+        busy = true
+        errorMessage = nil
+        logs.removeAll()
+        progress = 0
+        defer { busy = false }
+        do {
+            let ports = try await resolvePairingPorts(preferBonjour: true)
+            openPorts = ports
+            if ports.isEmpty {
+                reportError("No open Remote Pairing ports found on \(appleTVIP). On the Apple TV, open Settings → Remotes and Devices → Remote App and Devices.")
+            } else {
+                statusLine = "Open ports: \(ports.map(String.init).joined(separator: ", "))"
+                if ports.count > 1 {
+                    portPickerPresented = true
+                }
+            }
+        } catch {
+            reportError(error.localizedDescription)
+        }
+    }
+
+    func findPortAndPair() async {
+        persistAppleTVIP()
+        guard !appleTVIP.isEmpty else {
+            reportError("Enter the Apple TV IP address.")
+            return
+        }
+        busy = true
+        errorMessage = nil
+        logs.removeAll()
+        progress = 0
+        defer { busy = false }
+        do {
+            let ports = try await resolvePairingPorts(preferBonjour: true)
+            openPorts = ports
+            guard let port = ports.first else {
+                reportError("No open Remote Pairing port found on \(appleTVIP). On the Apple TV, open Settings → Remotes and Devices → Remote App and Devices.")
+                return
+            }
+            if ports.count > 1 {
+                portPickerPresented = true
+                statusLine = "Choose the pairing port"
+                return
+            }
+            try await pair(ip: appleTVIP, port: port, manual: true)
+        } catch {
+            reportError(error.localizedDescription)
+        }
+    }
+
+    func pairSelectedPort(_ port: UInt16) async {
+        portPickerPresented = false
+        busy = true
+        defer { busy = false }
+        do {
+            try await pair(ip: appleTVIP, port: port, manual: true)
+        } catch {
+            reportError(error.localizedDescription)
+        }
+    }
+
+    func pair(ip: String, port: UInt16, manual: Bool) async throws {
+        appendLog(stage: "pair", progress: 5, message: "Pairing with \(ip):\(String(port))")
+        let record = try await CoreBridge.shared.pair(ip: ip, port: port, manual: manual)
+        refreshPairings()
+        selectedPairing = record
+        appleTVIP = record.ip
+        persistAppleTVIP()
+        statusLine = "Paired with \(record.name)"
     }
 
     func forget(_ record: PairingRecord) {
@@ -182,7 +266,7 @@ final class AppModel: ObservableObject {
             }
             refreshPairings()
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
     }
 
@@ -194,7 +278,7 @@ final class AppModel: ObservableObject {
             identity = try await CoreBridge.shared.probe(ip: pairing.ip, port: pairing.port, udid: pairing.udid)
             statusLine = "Connected to \(identity?.name ?? pairing.name)"
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
     }
 
@@ -215,21 +299,21 @@ final class AppModel: ObservableObject {
             ipaName = url.lastPathComponent
             statusLine = "Selected \(url.lastPathComponent)"
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
     }
 
     func install() async {
         guard session.signedIn else {
-            errorMessage = "Sign in with your Apple ID first."
+            reportError("Sign in with your Apple ID first.")
             return
         }
         guard let pairing = selectedPairing else {
-            errorMessage = "Pair with an Apple TV first."
+            reportError("Pair with an Apple TV first.")
             return
         }
         guard let ipaURL else {
-            errorMessage = "Choose a tvOS .ipa file first."
+            reportError("Choose a tvOS .ipa file first.")
             return
         }
         busy = true
@@ -246,8 +330,40 @@ final class AppModel: ObservableObject {
             )
             statusLine = "Installed on \(pairing.name)"
         } catch {
-            errorMessage = error.localizedDescription
+            reportError(error.localizedDescription)
         }
+    }
+
+    func reportError(_ message: String) {
+        if sheetVisible {
+            pendingError = message
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                self.flushPendingError()
+            }
+        } else {
+            errorMessage = message
+        }
+    }
+
+    func flushPendingError() {
+        guard let pendingError else { return }
+        if sheetVisible { return }
+        errorMessage = pendingError
+        self.pendingError = nil
+    }
+
+    private func resolvePairingPorts(preferBonjour: Bool) async throws -> [UInt16] {
+        if preferBonjour, let port = discovery.pairingPort(forIPv4: appleTVIP) {
+            appendLog(
+                stage: "bonjour",
+                progress: 100,
+                message: "Bonjour already knows \(appleTVIP):\(String(port))"
+            )
+            return [port]
+        }
+        appendLog(stage: "scan", progress: 1, message: "Scanning pairing ports on \(appleTVIP)")
+        return try await CoreBridge.shared.scanPairingPorts(ip: appleTVIP)
     }
 
     private func appendLog(stage: String, progress: Int, message: String) {
@@ -283,5 +399,11 @@ final class AppModel: ObservableObject {
 extension UTType {
     static var ipa: UTType {
         UTType(filenameExtension: "ipa") ?? .data
+    }
+}
+
+enum AddressFormat {
+    static func hostPort(ip: String, port: UInt16) -> String {
+        "\(ip):\(String(port))"
     }
 }

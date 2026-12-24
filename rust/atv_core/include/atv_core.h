@@ -79,6 +79,18 @@ int32_t atv_core_list_pairings(char *out_json, size_t out_len, char *err, size_t
 
 int32_t atv_core_forget_pairing(const char *udid, char *err, size_t err_len);
 
+/// Scan `ip` for open Remote Pairing ports in 49152..=65535.
+/// On success writes a JSON array of open ports, for example `[50187]`.
+int32_t atv_core_scan_pairing_ports(
+    const char *ip,
+    atv_log_cb log_cb,
+    void *ctx,
+    char *out_json,
+    size_t out_len,
+    char *err,
+    size_t err_len
+);
+
 /// Open the userspace CoreDevice tunnel and return lockdown identity JSON.
 int32_t atv_core_probe_device(
     const char *ip,

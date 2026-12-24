@@ -169,6 +169,30 @@ final class CoreBridge: @unchecked Sendable {
         }
     }
 
+    func scanPairingPorts(ip: String) async throws -> [UInt16] {
+        try initialize()
+        return try await withCheckedThrowingContinuation { cont in
+            queue.async {
+                let ctx = Unmanaged.passUnretained(self).toOpaque()
+                var json = [CChar](repeating: 0, count: 8192)
+                var err = [CChar](repeating: 0, count: 2048)
+                let rc = ip.withCString { ipPtr in
+                    atv_core_scan_pairing_ports(ipPtr, logTrampoline, ctx, &json, json.count, &err, err.count)
+                }
+                if rc == 0 {
+                    do {
+                        let ports = try JSONDecoder().decode([UInt16].self, from: Data(Self.cString(json).utf8))
+                        cont.resume(returning: ports)
+                    } catch {
+                        cont.resume(throwing: error)
+                    }
+                } else {
+                    cont.resume(throwing: CoreError.message(Self.cString(err)))
+                }
+            }
+        }
+    }
+
     func pair(ip: String, port: UInt16, manual: Bool) async throws -> PairingRecord {
         try initialize()
         return try await withCheckedThrowingContinuation { cont in

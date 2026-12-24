@@ -8,6 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Check and test Rust core
         run: |
           cargo test -p atv_core
@@ -22,6 +23,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-apple-ios
 
       - name: Build Rust static library
         run: |
@@ -91,6 +96,11 @@ jobs:
           test -n "$APP_PATH"
           echo "Built app Info.plist:"
           plutil -p "$APP_PATH/Info.plist"
+          if find "$APP_PATH" -name '*.a' | grep -q .; then
+            echo "App bundle unexpectedly contains a static library" >&2
+            find "$APP_PATH" -name '*.a'
+            exit 1
+          fi
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/AtvFerry.app
           (cd dist && zip -qry AtvFerry-unsigned.ipa Payload)

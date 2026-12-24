@@ -11,6 +11,7 @@ mod device;
 mod error;
 mod install;
 mod pairing;
+mod scan;
 mod state;
 
 use std::ffi::c_void;
@@ -198,6 +199,26 @@ pub extern "C" fn atv_core_probe_device(
 }
 
 #[no_mangle]
+pub extern "C" fn atv_core_scan_pairing_ports(
+    ip: *const c_char,
+    log_cb: LogCb,
+    ctx: *mut c_void,
+    out_json: *mut c_char,
+    out_len: usize,
+    err: *mut c_char,
+    err_len: usize,
+) -> i32 {
+    let result = (|| {
+        let ip = cstr_to_str(ip, "ip")?.to_string();
+        let cbs = callbacks(log_cb, None, None, None, ctx);
+        let ports = runtime().block_on(scan::scan_pairing_ports(&ip, cbs))?;
+        let json = serde_json::to_string(&ports)?;
+        copy_out(&json, out_json, out_len)
+    })();
+    finish(result, err, err_len)
+}
+
+#[no_mangle]
 pub extern "C" fn atv_core_sign_and_install(
     ipa_path: *const c_char,
     ip: *const c_char,
@@ -241,8 +262,17 @@ mod tests {
         assert_eq!(v4.port(), 49152);
         let v6 = parse_addr("fd00::1", 51234).unwrap();
         assert_eq!(v6.port(), 51234);
+        let scoped = parse_addr("fe80::14cb:b2d7:874e:697b%1", 50187).unwrap();
+        match scoped {
+            std::net::SocketAddr::V6(addr) => {
+                assert_eq!(addr.port(), 50187);
+                assert_eq!(addr.scope_id(), 1);
+            }
+            other => panic!("expected scoped IPv6 address, got {other}"),
+        }
         assert!(parse_addr("not-an-ip", 1).is_err());
         assert!(parse_addr("192.168.1.20", 0).is_err());
+        assert!(parse_addr("fe80::1%", 9).is_err());
     }
 
     #[test]
@@ -309,6 +339,7 @@ mod tests {
             "atv_core_list_pairings",
             "atv_core_forget_pairing",
             "atv_core_probe_device",
+            "atv_core_scan_pairing_ports",
             "atv_core_sign_and_install",
         ] {
             assert!(header.contains(symbol), "header missing {symbol}");

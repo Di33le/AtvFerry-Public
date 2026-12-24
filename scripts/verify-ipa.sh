@@ -113,6 +113,8 @@ for root, _, files in os.walk(app):
             raise SystemExit("found .appex inside app bundle")
         if name.endswith(".entitlements"):
             raise SystemExit(f"found entitlements file inside app bundle: {name}")
+        if name.endswith(".a"):
+            raise SystemExit(f"static library leaked into app bundle: {os.path.join(root, name)}")
 
 print(f"Verified {app.name}: no appex, no paid entitlements, required Info.plist keys present")
 PY
