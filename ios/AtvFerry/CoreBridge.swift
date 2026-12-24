@@ -20,6 +20,7 @@ struct PairingRecord: Codable, Identifiable, Hashable {
     var model: String
     var ip: String
     var port: UInt16
+    var tunnelPort: UInt16?
     var manual: Bool
     var accountId: String
 
@@ -27,6 +28,7 @@ struct PairingRecord: Codable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case udid, name, model, ip, port, manual
+        case tunnelPort = "tunnel_port"
         case accountId = "account_id"
     }
 }
@@ -236,7 +238,7 @@ final class CoreBridge: @unchecked Sendable {
         if rc != 0 { throw CoreError.message(Self.cString(err)) }
     }
 
-    func probe(ip: String, port: UInt16, udid: String) async throws -> DeviceIdentity {
+    func probe(ip: String, port: UInt16, tunnelPort: UInt16, udid: String) async throws -> DeviceIdentity {
         try initialize()
         return try await withCheckedThrowingContinuation { cont in
             queue.async {
@@ -245,7 +247,7 @@ final class CoreBridge: @unchecked Sendable {
                 var err = [CChar](repeating: 0, count: 2048)
                 let rc = ip.withCString { ipPtr in
                     udid.withCString { udidPtr in
-                        atv_core_probe_device(ipPtr, port, udidPtr, logTrampoline, ctx, &json, json.count, &err, err.count)
+                        atv_core_probe_device(ipPtr, port, tunnelPort, udidPtr, logTrampoline, ctx, &json, json.count, &err, err.count)
                     }
                 }
                 if rc == 0 {
@@ -261,7 +263,7 @@ final class CoreBridge: @unchecked Sendable {
         }
     }
 
-    func signAndInstall(ipaPath: String, ip: String, port: UInt16, udid: String) async throws {
+    func signAndInstall(ipaPath: String, ip: String, port: UInt16, tunnelPort: UInt16, udid: String) async throws {
         try initialize()
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             queue.async {
@@ -270,7 +272,7 @@ final class CoreBridge: @unchecked Sendable {
                 let rc = ipaPath.withCString { ipaPtr in
                     ip.withCString { ipPtr in
                         udid.withCString { udidPtr in
-                            atv_core_sign_and_install(ipaPtr, ipPtr, port, udidPtr, certTrampoline, logTrampoline, ctx, &err, err.count)
+                            atv_core_sign_and_install(ipaPtr, ipPtr, port, tunnelPort, udidPtr, certTrampoline, logTrampoline, ctx, &err, err.count)
                         }
                     }
                 }

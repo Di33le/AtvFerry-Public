@@ -82,6 +82,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func refreshSelectedPairing() {
+        let selectedUDID = selectedPairing?.udid
+        refreshPairings()
+        if let selectedUDID {
+            selectedPairing = pairings.first(where: { $0.udid == selectedUDID }) ?? selectedPairing
+        }
+    }
+
     func login() async {
         busy = true
         errorMessage = nil
@@ -275,7 +283,14 @@ final class AppModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            identity = try await CoreBridge.shared.probe(ip: pairing.ip, port: pairing.port, udid: pairing.udid)
+            let tunnelHint = await resolveTunnelHint(for: pairing)
+            identity = try await CoreBridge.shared.probe(
+                ip: pairing.ip,
+                port: pairing.port,
+                tunnelPort: tunnelHint,
+                udid: pairing.udid
+            )
+            refreshSelectedPairing()
             statusLine = "Connected to \(identity?.name ?? pairing.name)"
         } catch {
             reportError(error.localizedDescription)
@@ -322,12 +337,15 @@ final class AppModel: ObservableObject {
         progress = 0
         defer { busy = false }
         do {
+            let tunnelHint = await resolveTunnelHint(for: pairing)
             try await CoreBridge.shared.signAndInstall(
                 ipaPath: ipaURL.path,
                 ip: pairing.ip,
                 port: pairing.port,
+                tunnelPort: tunnelHint,
                 udid: pairing.udid
             )
+            refreshSelectedPairing()
             statusLine = "Installed on \(pairing.name)"
         } catch {
             reportError(error.localizedDescription)
@@ -351,6 +369,40 @@ final class AppModel: ObservableObject {
         if sheetVisible { return }
         errorMessage = pendingError
         self.pendingError = nil
+    }
+
+    private func resolveTunnelHint(for pairing: PairingRecord) async -> UInt16 {
+        appendLog(
+            stage: "tunnel",
+            progress: 1,
+            message: "Looking up _remotepairing._tcp for \(pairing.ip)"
+        )
+        if let found = await discovery.findTunnelPort(
+            ip: pairing.ip,
+            deviceName: pairing.name,
+            udid: pairing.udid
+        ) {
+            appendLog(
+                stage: "tunnel",
+                progress: 3,
+                message: "Found _remotepairing._tcp at \(found.host):\(String(found.port))"
+            )
+            return found.port
+        }
+        if let cached = pairing.tunnelPort, cached != 0 {
+            appendLog(
+                stage: "tunnel",
+                progress: 3,
+                message: "Bonjour did not find _remotepairing._tcp; using cached port \(String(cached))"
+            )
+            return cached
+        }
+        appendLog(
+            stage: "tunnel",
+            progress: 3,
+            message: "Bonjour did not find _remotepairing._tcp; falling back to port scan"
+        )
+        return 0
     }
 
     private func resolvePairingPorts(preferBonjour: Bool) async throws -> [UInt16] {

@@ -95,6 +95,7 @@ int32_t atv_core_scan_pairing_ports(
 int32_t atv_core_probe_device(
     const char *ip,
     uint16_t port,
+    uint16_t tunnel_port,
     const char *udid,
     atv_log_cb log_cb,
     void *ctx,
@@ -110,6 +111,7 @@ int32_t atv_core_sign_and_install(
     const char *ipa_path,
     const char *ip,
     uint16_t port,
+    uint16_t tunnel_port,
     const char *udid,
     atv_cert_cb cert_cb,
     atv_log_cb log_cb,

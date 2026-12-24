@@ -16,15 +16,34 @@ const SCAN_END: u16 = 65535;
 const SCAN_CONCURRENCY: usize = 384;
 const SCAN_TIMEOUT: Duration = Duration::from_millis(200);
 
+pub async fn scan_open_ports(ip: &str) -> Result<Vec<u16>> {
+    scan_open_ports_with_progress(ip, None).await
+}
+
 pub async fn scan_pairing_ports(ip: &str, callbacks: CallbackCtx) -> Result<Vec<u16>> {
     // Validate the address once, including IPv6 zone identifiers.
     let _ = parse_addr(ip, SCAN_START)?;
-    let total = (SCAN_END - SCAN_START + 1) as usize;
     callbacks.log(
         "scan",
         1,
         &format!("Scanning {ip} for Remote Pairing ports {SCAN_START}-{SCAN_END}"),
     );
+    let ports = scan_open_ports_with_progress(ip, Some(callbacks)).await?;
+    callbacks.log(
+        "scan",
+        100,
+        &format!("Found {} open pairing port(s) on {ip}", ports.len()),
+    );
+    Ok(ports)
+}
+
+async fn scan_open_ports_with_progress(
+    ip: &str,
+    callbacks: Option<CallbackCtx>,
+) -> Result<Vec<u16>> {
+    // Validate the address once, including IPv6 zone identifiers.
+    let _ = parse_addr(ip, SCAN_START)?;
+    let total = (SCAN_END - SCAN_START + 1) as usize;
 
     let semaphore = Arc::new(Semaphore::new(SCAN_CONCURRENCY));
     let open = Arc::new(Mutex::new(Vec::new()));
@@ -62,11 +81,13 @@ pub async fn scan_pairing_ports(ip: &str, callbacks: CallbackCtx) -> Result<Vec<
             }
             let finished = done.load(Ordering::Relaxed);
             let progress = ((finished * 100) / total).clamp(1, 99) as i32;
-            callbacks.log(
-                "scan",
-                progress,
-                &format!("Scanned {finished}/{total} ports on {ip}"),
-            );
+            if let Some(callbacks) = callbacks {
+                callbacks.log(
+                    "scan",
+                    progress,
+                    &format!("Scanned {finished}/{total} ports on {ip}"),
+                );
+            }
         }
     }
 
@@ -75,11 +96,6 @@ pub async fn scan_pairing_ports(ip: &str, callbacks: CallbackCtx) -> Result<Vec<
     let mut ports = open.lock().await.clone();
     ports.sort_unstable();
     ports.dedup();
-    callbacks.log(
-        "scan",
-        100,
-        &format!("Found {} open pairing port(s) on {ip}", ports.len()),
-    );
     Ok(ports)
 }
 

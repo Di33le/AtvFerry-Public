@@ -17,7 +17,11 @@ pub struct PairingRecord {
     pub name: String,
     pub model: String,
     pub ip: String,
+    /// Port used during PIN pairing (`_remotepairing-manual-pairing._tcp`).
     pub port: u16,
+    /// Cached CoreDevice tunnel port (`_remotepairing._tcp`), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_port: Option<u16>,
     pub manual: bool,
     pub account_id: String,
 }
@@ -76,6 +80,7 @@ pub async fn pair_device(
         model: peer.model.clone(),
         ip: ip.to_string(),
         port,
+        tunnel_port: None,
         manual,
         account_id: peer.account_id.clone(),
     };
@@ -128,6 +133,28 @@ pub fn forget_pairing(udid: &str) -> Result<()> {
     if json.exists() {
         std::fs::remove_file(json)?;
     }
+    Ok(())
+}
+
+pub fn load_pairing_record(udid: &str) -> Result<PairingRecord> {
+    let udid = sanitize_udid(udid)?;
+    let path = pairing_json(&udid)?;
+    if !path.exists() {
+        return Err(CoreError::msg(format!(
+            "No pairing record for {udid}. Pair with the Apple TV first."
+        )));
+    }
+    let text = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+pub fn save_tunnel_port(udid: &str, tunnel_port: u16) -> Result<()> {
+    let mut record = load_pairing_record(udid)?;
+    record.tunnel_port = Some(tunnel_port);
+    std::fs::write(
+        pairing_json(&record.udid)?,
+        serde_json::to_string_pretty(&record)?,
+    )?;
     Ok(())
 }
 

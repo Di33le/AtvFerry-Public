@@ -11,7 +11,8 @@ use tokio::net::TcpStream;
 
 use crate::callbacks::CallbackCtx;
 use crate::error::{CoreError, Result};
-use crate::pairing::{load_pairing_file, parse_addr};
+use crate::pairing::{load_pairing_file, load_pairing_record, parse_addr, save_tunnel_port};
+use crate::scan::scan_open_ports;
 use crate::state::HOST_NAME;
 
 #[derive(Debug, Serialize)]
@@ -35,6 +36,137 @@ pub struct TunnelSession {
 
 pub async fn open_tunnel(
     ip: &str,
+    pairing_port: u16,
+    tunnel_hint: u16,
+    udid: &str,
+    callbacks: CallbackCtx,
+) -> Result<TunnelSession> {
+    let mut tried = Vec::new();
+    let mut last_error = None;
+
+    if tunnel_hint != 0 {
+        callbacks.log(
+            "tunnel",
+            4,
+            &format!("Found _remotepairing._tcp at {ip}:{tunnel_hint}"),
+        );
+    }
+
+    let cached = load_pairing_record(udid)
+        .ok()
+        .and_then(|record| record.tunnel_port)
+        .filter(|port| *port != 0);
+    if let Some(port) = cached {
+        callbacks.log(
+            "tunnel",
+            4,
+            &format!("Using cached tunnel port {ip}:{port}"),
+        );
+    }
+
+    for port in candidate_ports(tunnel_hint, cached, pairing_port) {
+        match try_open_tunnel(ip, port, udid, callbacks).await {
+            Ok(session) => {
+                cache_working_port(udid, port, callbacks);
+                return Ok(session);
+            }
+            Err(err) => {
+                callbacks.log(
+                    "tunnel",
+                    6,
+                    &format!("Tunnel port {ip}:{port} failed: {err}"),
+                );
+                tried.push(port);
+                last_error = Some(err);
+            }
+        }
+    }
+
+    callbacks.log(
+        "tunnel",
+        8,
+        &format!("Scanning {ip} for a working _remotepairing._tcp port"),
+    );
+    let open_ports = scan_open_ports(ip).await?;
+    callbacks.log(
+        "tunnel",
+        10,
+        &format!(
+            "Open TCP ports on {ip}: {}",
+            if open_ports.is_empty() {
+                "none".to_string()
+            } else {
+                open_ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        ),
+    );
+
+    for port in open_ports {
+        if tried.contains(&port) {
+            continue;
+        }
+        callbacks.log("tunnel", 12, &format!("Probing {ip}:{port}"));
+        match try_open_tunnel(ip, port, udid, callbacks).await {
+            Ok(session) => {
+                cache_working_port(udid, port, callbacks);
+                return Ok(session);
+            }
+            Err(err) => {
+                callbacks.log(
+                    "tunnel",
+                    12,
+                    &format!("Probe {ip}:{port} failed: {err}"),
+                );
+                tried.push(port);
+                last_error = Some(err);
+            }
+        }
+    }
+
+    let detail = last_error
+        .map(|err| err.to_string())
+        .unwrap_or_else(|| "no candidate ports responded".to_string());
+    Err(CoreError::msg(format!(
+        "Failed to start the CoreDevice tunnel on {ip}. Tried ports [{}]. Last error: {detail}",
+        tried
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+}
+
+fn candidate_ports(tunnel_hint: u16, cached: Option<u16>, pairing_port: u16) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for port in [tunnel_hint, cached.unwrap_or(0), pairing_port] {
+        if port != 0 && !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+fn cache_working_port(udid: &str, port: u16, callbacks: CallbackCtx) {
+    match save_tunnel_port(udid, port) {
+        Ok(()) => callbacks.log(
+            "tunnel",
+            35,
+            &format!("Cached working tunnel port {port}"),
+        ),
+        Err(err) => callbacks.log(
+            "tunnel",
+            35,
+            &format!("Tunnel is up, but the tunnel port could not be cached: {err}"),
+        ),
+    }
+}
+
+async fn try_open_tunnel(
+    ip: &str,
     port: u16,
     udid: &str,
     callbacks: CallbackCtx,
@@ -55,7 +187,7 @@ pub async fn open_tunnel(
     // and no Network Extension are involved.
     let (mut handle, mut handshake) = client.start_tunnel(ip).await.map_err(|e| {
         CoreError::msg(format!(
-            "Failed to start the CoreDevice tunnel. Use the _remotepairing._tcp port after pairing. ({e})"
+            "Failed to start the CoreDevice tunnel on {addr}: {e}"
         ))
     })?;
 
@@ -109,11 +241,12 @@ pub async fn open_tunnel(
 
 pub async fn probe_device(
     ip: &str,
-    port: u16,
+    pairing_port: u16,
+    tunnel_hint: u16,
     udid: &str,
     callbacks: CallbackCtx,
 ) -> Result<DeviceIdentity> {
-    let session = open_tunnel(ip, port, udid, callbacks).await?;
+    let session = open_tunnel(ip, pairing_port, tunnel_hint, udid, callbacks).await?;
     Ok(session.identity)
 }
 

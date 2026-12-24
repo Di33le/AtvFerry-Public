@@ -179,6 +179,7 @@ pub extern "C" fn atv_core_forget_pairing(
 pub extern "C" fn atv_core_probe_device(
     ip: *const c_char,
     port: u16,
+    tunnel_port: u16,
     udid: *const c_char,
     log_cb: LogCb,
     ctx: *mut c_void,
@@ -191,7 +192,7 @@ pub extern "C" fn atv_core_probe_device(
         let ip = cstr_to_str(ip, "ip")?.to_string();
         let udid = cstr_to_str(udid, "udid")?.to_string();
         let cbs = callbacks(log_cb, None, None, None, ctx);
-        let identity = runtime().block_on(device::probe_device(&ip, port, &udid, cbs))?;
+        let identity = runtime().block_on(device::probe_device(&ip, port, tunnel_port, &udid, cbs))?;
         let json = serde_json::to_string(&identity)?;
         copy_out(&json, out_json, out_len)
     })();
@@ -223,6 +224,7 @@ pub extern "C" fn atv_core_sign_and_install(
     ipa_path: *const c_char,
     ip: *const c_char,
     port: u16,
+    tunnel_port: u16,
     udid: *const c_char,
     cert_cb: CertCb,
     log_cb: LogCb,
@@ -235,7 +237,14 @@ pub extern "C" fn atv_core_sign_and_install(
         let ip = cstr_to_str(ip, "ip")?.to_string();
         let udid = cstr_to_str(udid, "udid")?.to_string();
         let cbs = callbacks(log_cb, None, None, cert_cb, ctx);
-        runtime().block_on(install::sign_and_install(&ipa, &ip, port, &udid, cbs))
+        runtime().block_on(install::sign_and_install(
+            &ipa,
+            &ip,
+            port,
+            tunnel_port,
+            &udid,
+            cbs,
+        ))
     })();
     finish(result, err, err_len)
 }
@@ -254,6 +263,27 @@ mod tests {
         assert_eq!(FALLBACK_ANISETTE_URL, plume_core::LEGACY_ANISETTE_URL_V3);
         assert_eq!(DEFAULT_ANISETTE_URL, "https://mac-ani.jkcoxson.com");
         assert_eq!(FALLBACK_ANISETTE_URL, "https://ani.sidestore.io");
+    }
+
+    #[test]
+    fn pairing_record_loads_without_cached_tunnel_port() {
+        let legacy = r#"{
+            "udid":"00008110-001A2B3C00000000",
+            "name":"Living Room",
+            "model":"AppleTV14,1",
+            "ip":"192.168.0.138",
+            "port":50192,
+            "manual":true,
+            "account_id":"abc"
+        }"#;
+        let record: crate::pairing::PairingRecord = serde_json::from_str(legacy).unwrap();
+        assert_eq!(record.port, 50192);
+        assert_eq!(record.tunnel_port, None);
+
+        let mut cached = record;
+        cached.tunnel_port = Some(49152);
+        let encoded = serde_json::to_string(&cached).unwrap();
+        assert!(encoded.contains("\"tunnel_port\":49152"));
     }
 
     #[test]

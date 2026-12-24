@@ -19,7 +19,8 @@ struct CertChoice {
 pub async fn sign_and_install(
     ipa_path: &str,
     ip: &str,
-    port: u16,
+    pairing_port: u16,
+    tunnel_hint: u16,
     udid: &str,
     callbacks: CallbackCtx,
 ) -> Result<()> {
@@ -29,7 +30,7 @@ pub async fn sign_and_install(
     }
 
     callbacks.log("install", 2, "Opening Apple TV tunnel");
-    let mut tunnel = open_tunnel(ip, port, udid, callbacks).await?;
+    let mut tunnel = open_tunnel(ip, pairing_port, tunnel_hint, udid, callbacks).await?;
 
     callbacks.log("sign", 8, "Restoring Apple ID developer session");
     let (session, team_id, _) = developer_session().await?;
