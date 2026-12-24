@@ -74,15 +74,16 @@ final class DeviceDiscovery: ObservableObject {
     private func resolve(endpoint: NWEndpoint, id: String) {
         let connection = NWConnection(to: endpoint, using: Self.ipv4TCP())
         connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
             if case .ready = state {
                 if let inner = connection.currentPath?.remoteEndpoint,
                    case let .hostPort(host, port) = inner {
                     let resolved = Self.preferredHost(host)
+                    let resolvedPort = port.rawValue
                     Task { @MainActor in
+                        guard let self else { return }
                         if let index = self.devices.firstIndex(where: { $0.id == id }) {
                             self.devices[index].host = resolved
-                            self.devices[index].port = port.rawValue
+                            self.devices[index].port = resolvedPort
                         }
                     }
                 }
@@ -95,7 +96,7 @@ final class DeviceDiscovery: ObservableObject {
         resolvers.append(connection)
     }
 
-    private static func ipv4TCP() -> NWParameters {
+    nonisolated private static func ipv4TCP() -> NWParameters {
         let parameters = NWParameters.tcp
         if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
             ip.version = .v4
@@ -103,7 +104,7 @@ final class DeviceDiscovery: ObservableObject {
         return parameters
     }
 
-    static func preferredHost(_ host: NWEndpoint.Host) -> String {
+    nonisolated static func preferredHost(_ host: NWEndpoint.Host) -> String {
         switch host {
         case .ipv4(let address):
             return stripScope("\(address)")
@@ -116,7 +117,7 @@ final class DeviceDiscovery: ObservableObject {
         }
     }
 
-    static func stripScope(_ host: String) -> String {
+    nonisolated static func stripScope(_ host: String) -> String {
         host.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
             .first
             .map(String.init) ?? host
