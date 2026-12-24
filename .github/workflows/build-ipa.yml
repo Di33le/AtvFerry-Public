@@ -1,0 +1,142 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rust-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check and test Rust core
+        run: |
+          cargo test -p atv_core
+          bash scripts/check-ffi.sh
+
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-apple-ios
+
+      - name: Build Rust static library
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo build -p atv_core --release --target aarch64-apple-ios
+          mkdir -p ios/AtvFerry/Libs
+          LIB=""
+          for candidate in \
+            "target/aarch64-apple-ios/release/libatv_core.a" \
+            "rust/atv_core/target/aarch64-apple-ios/release/libatv_core.a"
+          do
+            if [[ -f "$candidate" ]]; then
+              LIB="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$LIB" ]]; then
+            echo "libatv_core.a was not produced" >&2
+            find . -name 'libatv_core.a' -print || true
+            exit 1
+          fi
+          cp "$LIB" ios/AtvFerry/Libs/libatv_core.a
+          ls -lh ios/AtvFerry/Libs/libatv_core.a
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          echo "Generated Info.plist:"
+          plutil -p ios/AtvFerry/Info.plist
+          python3 - <<'PY'
+          import plistlib, pathlib
+          data = plistlib.loads(pathlib.Path("ios/AtvFerry/Info.plist").read_bytes())
+          required = [
+              "NSLocalNetworkUsageDescription",
+              "NSBonjourServices",
+              "UIFileSharingEnabled",
+              "LSSupportsOpeningDocumentsInPlace",
+          ]
+          missing = [key for key in required if key not in data]
+          if missing:
+              raise SystemExit(f"xcodegen dropped Info.plist keys: {missing}")
+          if data.get("UIFileSharingEnabled") is not True or data.get("LSSupportsOpeningDocumentsInPlace") is not True:
+              raise SystemExit("file sharing Info.plist flags must be true")
+          print("xcodegen Info.plist contains required keys")
+          PY
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project AtvFerry.xcodeproj \
+            -scheme AtvFerry \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="$(find build/Build/Products/Release-iphoneos -name 'AtvFerry.app' -print -quit)"
+          test -n "$APP_PATH"
+          echo "Built app Info.plist:"
+          plutil -p "$APP_PATH/Info.plist"
+          if find "$APP_PATH" -name '*.a' | grep -q .; then
+            echo "App bundle unexpectedly contains a static library" >&2
+            find "$APP_PATH" -name '*.a'
+            exit 1
+          fi
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/AtvFerry.app
+          (cd dist && zip -qry AtvFerry-unsigned.ipa Payload)
+          bash scripts/verify-ipa.sh dist/AtvFerry-unsigned.ipa
+          IPA="dist/AtvFerry-unsigned.ipa"
+          echo "IPA filename: $(basename "$IPA")"
+          echo "IPA size bytes: $(wc -c < "$IPA" | tr -d ' ')"
+          echo "IPA SHA-256: $(shasum -a 256 "$IPA" | awk '{print $1}')"
+          ls -lh "$IPA"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: AtvFerry-unsigned-ipa
+          path: dist/AtvFerry-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v1.0.0"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/AtvFerry-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" dist/AtvFerry-unsigned.ipa --title "$TAG" --generate-notes
+          fi
