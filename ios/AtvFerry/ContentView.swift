@@ -133,7 +133,7 @@ struct DevicesView: View {
                     Text("Enter the Apple TV IP, then find the pairing port and confirm the 6-digit PIN on the TV.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    TextField("192.168.0.138", text: $model.appleTVIP)
+                    TextField("192.168.1.50", text: $model.appleTVIP)
                         .keyboardType(.numbersAndPunctuation)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

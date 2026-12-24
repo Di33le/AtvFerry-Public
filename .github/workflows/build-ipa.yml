@@ -1,6 +1,13 @@
 name: Build unsigned IPA
 
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   rust-host:
@@ -117,3 +124,19 @@ jobs:
           name: AtvFerry-unsigned-ipa
           path: dist/AtvFerry-unsigned.ipa
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v1.0.0"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/AtvFerry-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" dist/AtvFerry-unsigned.ipa --title "$TAG" --generate-notes
+          fi

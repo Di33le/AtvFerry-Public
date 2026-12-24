@@ -269,9 +269,9 @@ mod tests {
     fn pairing_record_loads_without_cached_tunnel_port() {
         let legacy = r#"{
             "udid":"00008110-001A2B3C00000000",
-            "name":"Living Room",
+            "name":"Apple TV",
             "model":"AppleTV14,1",
-            "ip":"192.168.0.138",
+            "ip":"192.168.1.50",
             "port":50192,
             "manual":true,
             "account_id":"abc"
