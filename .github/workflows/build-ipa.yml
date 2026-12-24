@@ -50,7 +50,26 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          echo "Generated Info.plist:"
+          plutil -p ios/AtvFerry/Info.plist
+          python3 - <<'PY'
+          import plistlib, pathlib
+          data = plistlib.loads(pathlib.Path("ios/AtvFerry/Info.plist").read_bytes())
+          required = [
+              "NSLocalNetworkUsageDescription",
+              "NSBonjourServices",
+              "UIFileSharingEnabled",
+              "LSSupportsOpeningDocumentsInPlace",
+          ]
+          missing = [key for key in required if key not in data]
+          if missing:
+              raise SystemExit(f"xcodegen dropped Info.plist keys: {missing}")
+          if data.get("UIFileSharingEnabled") is not True or data.get("LSSupportsOpeningDocumentsInPlace") is not True:
+              raise SystemExit("file sharing Info.plist flags must be true")
+          print("xcodegen Info.plist contains required keys")
+          PY
 
       - name: Build unsigned iOS app
         run: |
@@ -70,6 +89,8 @@ jobs:
         run: |
           APP_PATH="$(find build/Build/Products/Release-iphoneos -name 'AtvFerry.app' -print -quit)"
           test -n "$APP_PATH"
+          echo "Built app Info.plist:"
+          plutil -p "$APP_PATH/Info.plist"
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/AtvFerry.app
           (cd dist && zip -qry AtvFerry-unsigned.ipa Payload)

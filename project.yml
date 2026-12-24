@@ -26,6 +26,31 @@ targets:
           - Info.plist
     info:
       path: ios/AtvFerry/Info.plist
+      properties:
+        CFBundleDisplayName: AtvFerry
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: AtvFerry discovers Apple TVs on your local network and opens a wireless pairing and install connection.
+        NSBonjourServices:
+          - _remotepairing._tcp
+          - _remotepairing-manual-pairing._tcp
+          - _companion-link._tcp
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: iOS App Store Package
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.apple.itunes.ipa
+              - public.zip-archive
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.atvferry.app
