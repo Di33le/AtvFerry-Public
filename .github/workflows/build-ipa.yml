@@ -1,0 +1,88 @@
+name: Build unsigned IPA
+
+on: [push, workflow_dispatch]
+
+jobs:
+  rust-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check and test Rust core
+        run: |
+          cargo test -p atv_core
+          bash scripts/check-ffi.sh
+
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build Rust static library
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo build -p atv_core --release --target aarch64-apple-ios
+          mkdir -p ios/AtvFerry/Libs
+          LIB=""
+          for candidate in \
+            "target/aarch64-apple-ios/release/libatv_core.a" \
+            "rust/atv_core/target/aarch64-apple-ios/release/libatv_core.a"
+          do
+            if [[ -f "$candidate" ]]; then
+              LIB="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$LIB" ]]; then
+            echo "libatv_core.a was not produced" >&2
+            find . -name 'libatv_core.a' -print || true
+            exit 1
+          fi
+          cp "$LIB" ios/AtvFerry/Libs/libatv_core.a
+          ls -lh ios/AtvFerry/Libs/libatv_core.a
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project AtvFerry.xcodeproj \
+            -scheme AtvFerry \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="$(find build/Build/Products/Release-iphoneos -name 'AtvFerry.app' -print -quit)"
+          test -n "$APP_PATH"
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/AtvFerry.app
+          (cd dist && zip -qry AtvFerry-unsigned.ipa Payload)
+          bash scripts/verify-ipa.sh dist/AtvFerry-unsigned.ipa
+          IPA="dist/AtvFerry-unsigned.ipa"
+          echo "IPA filename: $(basename "$IPA")"
+          echo "IPA size bytes: $(wc -c < "$IPA" | tr -d ' ')"
+          echo "IPA SHA-256: $(shasum -a 256 "$IPA" | awk '{print $1}')"
+          ls -lh "$IPA"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: AtvFerry-unsigned-ipa
+          path: dist/AtvFerry-unsigned.ipa
+          if-no-files-found: error

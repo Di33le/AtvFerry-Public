@@ -1,0 +1,34 @@
+[package]
+name = "atv_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "On-device Apple ID signing and wireless Apple TV install core for AtvFerry"
+repository = "https://github.com/bitxeno/PlumeImpactor"
+
+[lib]
+name = "atv_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# Must match PlumeImpactor's workspace source (`branch = "develop"`). A `rev`
+# pin is treated as a different crate and breaks RsdHandshake types.
+idevice = { git = "https://github.com/bitxeno/idevice", branch = "develop", default-features = false, features = [
+    "full",
+    "ring",
+] }
+plume_core = { git = "https://github.com/bitxeno/PlumeImpactor", rev = "ed7274de4e9232babae54456321f88724b7a6a10", package = "plume_core", features = [
+    "tweaks",
+] }
+plume_store = { git = "https://github.com/bitxeno/PlumeImpactor", rev = "ed7274de4e9232babae54456321f88724b7a6a10", package = "plume_store" }
+plume_utils = { git = "https://github.com/bitxeno/PlumeImpactor", rev = "ed7274de4e9232babae54456321f88724b7a6a10", package = "plume_utils" }
+plist = "1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "sync", "time"] }
+log = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+
+[dev-dependencies]
+tempfile = "3"
